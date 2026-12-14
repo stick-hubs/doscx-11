@@ -18,19 +18,26 @@ Text color is now orange.
 2. Download the newest zip from **Releases** and unzip it.
 3. Double-click `doscx.exe`. If the keys act weird, use `doscx-window.exe` instead.
 
-## Commands in 0.1
+## Commands in 0.2
 
 | Command | Short | What it does |
 |---|---|---|
-| `help` | | show all commands |
+| `help` | | show all commands; `help <command>` explains one |
 | `clear-screen` | `cls` | clear the screen |
 | `get-ver` | `ver` | DOS/CX-11 version |
 | `get-mem` | `mem` | memory (RAM) |
 | `get-time` | `time` | date and time |
+| `get-drive` | | space on drive C: (`get-drive -s` adds a bar) |
+| `get-cpu` | `cpu` | the processor |
+| `get-calc` | `calc` | calculator: `calc 5*12+3` |
+| `get-history` | `history` | the commands you typed |
 | `write-text` | `echo` | print text |
 | `set-color` | `color` | change the text color |
 | `restart-cx` | | restart |
 | `stop-cx` | | shut down |
+
+**Keys:** Up/Down bring back old commands, Tab finishes a command's name, Left/Right/Home/End/Delete edit the line.
+Mistype a command and DOS/CX-11 asks "Did you mean ...?"
 
 ## The DOS/CX-11 way
 
@@ -43,7 +50,7 @@ Text color is now orange.
 
 ## Roadmap
 
-- **0.2** `get-drive`, Tab completion, "did you mean?", command history
+- **0.2** `get-drive`, `get-cpu`, `calc`, Tab, history, "did you mean?" (done)
 - **0.3** files, folders and `write.com`
 - **0.4** `.com` programs, `clock.com`, `.do` scripts
 - **0.5** `.repos` packages and updates

@@ -13,5 +13,5 @@ KSECT=$(( (SIZE + 511) / 512 ))
 [ "$KSECT" -le 120 ] || { echo "kernel too big: $KSECT sectors"; exit 1; }
 nasm -f bin -DKSECT=$KSECT src/boot.asm -o out/boot.bin
 cat out/boot.bin out/kernel.bin > out/doscx11.img
-truncate -s 1M out/doscx11.img
+truncate -s 16M out/doscx11.img
 echo "kernel: $SIZE bytes, $KSECT sectors"

@@ -33,6 +33,10 @@ int main(int argc, char **argv) {
     SetConsoleOutputCP(CP_UTF8);
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE); DWORD m;
     if (GetConsoleMode(out, &m)) SetConsoleMode(out, m | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    /* arrow keys, Home, End and Delete reach DOS/CX-11 as terminal key codes */
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE); DWORD im = 0, im_old = 0;
+    int have_in = !window && GetConsoleMode(in, &im_old);
+    if (have_in) { im = (im_old | ENABLE_VIRTUAL_TERMINAL_INPUT) & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT); SetConsoleMode(in, im); }
 
     snprintf(img, sizeof img, "%s\\doscx11.img", dir);
     if (!exists(img)) {
@@ -65,6 +69,7 @@ int main(int argc, char **argv) {
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    if (have_in) SetConsoleMode(in, im_old);
     if (!window) printf("\x1b[0m\nDOS/CX-11 is off. You can close this window.\n");
     return (int)code;
 }

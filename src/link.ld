@@ -4,6 +4,7 @@ SECTIONS {
   .text : { *(.text.entry) *(.text*) }
   .rodata : { *(.rodata*) }
   .data : { *(.data*) }
+  __data_end = .;
   . = ALIGN(4);
   __bss_start = .;
   .bss : { *(.bss*) *(COMMON) }
