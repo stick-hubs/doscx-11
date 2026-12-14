@@ -18,11 +18,19 @@ Text color is now orange.
 2. Download the newest zip from **Releases** and unzip it.
 3. Double-click `doscx.exe`. If the keys act weird, use `doscx-window.exe` instead.
 
-## Commands in 0.2
+## Commands in 0.3
 
 | Command | Short | What it does |
 |---|---|---|
 | `help` | | show all commands; `help <command>` explains one |
+| `get-items` | `dir` | list the files and folders here |
+| `set-loc` | `cd` | go into a folder: `cd docs`, `cd ..`, `cd C:>` |
+| `new-folder` | `md` | make a folder |
+| `get-content` | `type` | show a text file |
+| `remove-item` | `del` | delete a file or an empty folder |
+| `copy-item` | `copy` | copy a file (into a folder too) |
+| `rename-item` | `ren` | rename a file or folder |
+| `run:write.com` | | the text editor: `:save name`, `:show`, `:undo`, `:exit` |
 | `clear-screen` | `cls` | clear the screen |
 | `get-ver` | `ver` | DOS/CX-11 version |
 | `get-mem` | `mem` | memory (RAM) |
@@ -36,8 +44,10 @@ Text color is now orange.
 | `restart-cx` | | restart |
 | `stop-cx` | | shut down |
 
-**Keys:** Up/Down bring back old commands, Tab finishes a command's name, Left/Right/Home/End/Delete edit the line.
-Mistype a command and DOS/CX-11 asks "Did you mean ...?"
+**Save what a command prints:** `get-time => time.txt`
+
+**Files are kept on drive C:** (the `doscx11.img` file), so they are still there after a restart.
+Paths use `>`: `C:>docs>about.txt`. Tab finishes command names and file names.
 
 ## The DOS/CX-11 way
 
@@ -51,7 +61,7 @@ Mistype a command and DOS/CX-11 asks "Did you mean ...?"
 ## Roadmap
 
 - **0.2** `get-drive`, `get-cpu`, `calc`, Tab, history, "did you mean?" (done)
-- **0.3** files, folders and `write.com`
+- **0.3** files, folders, `write.com` and `=>` (done)
 - **0.4** `.com` programs, `clock.com`, `.do` scripts
 - **0.5** `.repos` packages and updates
 

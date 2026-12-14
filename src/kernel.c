@@ -1,4 +1,4 @@
-/* DOS/CX-11 v0.2 kernel, by Albrecht Richter (Connexion), 2026.
+/* DOS/CX-11 v0.3 kernel, by Albrecht Richter (Connexion), 2026.
  * Runs straight on the (virtual) hardware: VGA text screen, PS/2 keyboard, serial port, clock chip.
  * Everything shown is sent to both the screen and the serial port, so DOS/CX-11 also works in a terminal. */
 
@@ -6,7 +6,7 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 
-#define VERSION "0.2"
+#define VERSION "0.3"
 
 /* ---------- ports ---------- */
 static inline void outb(u16 p, u8 v) { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p)); }
@@ -87,14 +87,22 @@ static const struct color colors[] = {
 #define NCOLORS (int)(sizeof colors / sizeof colors[0])
 enum { C_ORANGE, C_WHITE, C_GRAY, C_GREEN, C_CYAN, C_RED, C_YELLOW, C_BLUE, C_PINK };
 static int text_color = C_GRAY, cur_color = -1;
+/* "=>" saves what a command prints into a file instead of the screen */
+#define CAP_MAX 16384
+static int cap_on, cap_n;
+static char cap_buf[CAP_MAX];
 static void setc(int i) {
+    if (cap_on) return;
     if (i == cur_color) return;
     cur_color = i; attr = colors[i].vga;
     ser_str("\x1b["); ser_str(colors[i].ansi); ser_raw('m');
 }
 
 /* ---------- output ---------- */
-static void putc_(u8 c) { vga_putc(c); ser_putc(c); }
+static void putc_(u8 c) {
+    if (cap_on) { if (c != '\b' && cap_n < CAP_MAX) cap_buf[cap_n++] = (char)c; return; }
+    vga_putc(c); ser_putc(c);
+}
 static void puts_(const char *s) { while (*s) putc_((u8)*s++); }
 static void cputs(int color, const char *s) { setc(color); puts_(s); setc(text_color); }
 static void putu(u32 n, int width, char pad) {
@@ -105,7 +113,7 @@ static void putu(u32 n, int width, char pad) {
 }
 static void puthex(u32 n, int digits) { const char *h = "0123456789ABCDEF"; for (int i = digits - 1; i >= 0; i--) putc_((u8)h[(n >> (i * 4)) & 15]); }
 static void pad_to(const char *s, int w) { puts_(s); for (int i = slen(s); i < w; i++) putc_(' '); }
-static void clear_screen(void) { vga_clear(); ser_str("\x1b[2J\x1b[H"); }
+static void clear_screen(void) { if (cap_on) return; vga_clear(); ser_str("\x1b[2J\x1b[H"); }
 
 
 /* ---------- keyboard (PS/2) and serial input ---------- */
@@ -182,7 +190,7 @@ static void cur_right(int k) { if (k <= 0) return; col += k; vga_cursor(); ser_s
 static void put_n(const char *s, int n) { for (int i = 0; i < n; i++) putc_((u8)s[i]); }
 
 /* ---------- command history ---------- */
-#define LINE_MAX 73                      /* the prompt + a line always fit on one row */
+#define LINE_MAX 80                      /* longest line; readline keeps prompt + line on one row */
 #define HIST 20
 static char hist[HIST][LINE_MAX];
 static int hist_n;                       /* how many lines are saved (up to HIST) */
@@ -201,6 +209,8 @@ static void do_help(char *a); static void do_cls(char *a); static void do_ver(ch
 static void do_time(char *a); static void do_drive(char *a); static void do_cpu(char *a); static void do_calc(char *a);
 static void do_history(char *a); static void do_echo(char *a); static void do_color(char *a);
 static void do_restart(char *a); static void do_stop(char *a);
+static void do_dir(char *a); static void do_cd(char *a); static void do_md(char *a); static void do_type(char *a);
+static void do_del(char *a); static void do_copy(char *a); static void do_ren(char *a);
 struct cmd { const char *name, *alias, *about, *more; void (*fn)(char *); };
 static const struct cmd cmds[] = {
     {"help", "get-help", "show all commands, or help <command> for one",
@@ -224,6 +234,20 @@ static const struct cmd cmds[] = {
         "You can write x for times: calc 6x7", do_calc},
     {"get-history", "history", "show the commands you typed",
         "Shows your last 20 commands.\nPress Up and Down at the prompt to bring one back.", do_history},
+    {"get-items", "dir", "list the files and folders here",
+        "Lists what is in a folder.\n  get-items          this folder\n  get-items docs     the docs folder", do_dir},
+    {"set-loc", "cd", "go into a folder, like: cd docs",
+        "Changes the folder you are in.\n  cd docs      go into docs\n  cd ..        go back up\n  cd C:>       go to the top\n  cd           show where you are", do_cd},
+    {"new-folder", "md", "make a folder, like: md games",
+        "Makes a new folder here.\n  new-folder games", do_md},
+    {"get-content", "type", "show a text file, like: type about.txt",
+        "Shows what is inside a file.\n  get-content C:>docs>about.txt", do_type},
+    {"remove-item", "del", "delete a file or an empty folder",
+        "Deletes a file, or a folder that is empty.\n  remove-item old.txt", do_del},
+    {"copy-item", "copy", "copy a file, like: copy a.txt b.txt",
+        "Copies a file. If the second name is a folder, the copy goes inside it.\n  copy-item note.txt note2.txt\n  copy-item note.txt C:>docs", do_copy},
+    {"rename-item", "ren", "rename a file or folder, like: ren a.txt b.txt",
+        "Gives a file or folder a new name.\n  rename-item old.txt new.txt", do_ren},
     {"write-text", "echo", "print text, like: write-text Hello",
         "Prints the text after it.\n  write-text Hello world", do_echo},
     {"set-color", "color", "change the text color, like: set-color green",
@@ -231,6 +255,7 @@ static const struct cmd cmds[] = {
     {"restart-cx", 0, "restart DOS/CX-11", "Restarts the computer and starts DOS/CX-11 again.", do_restart},
     {"stop-cx", 0, "shut down DOS/CX-11", "Shuts DOS/CX-11 down and closes it.", do_stop},
 };
+static int fs_ok; static u32 fs_used_kb(void);
 #define NCMDS (int)(sizeof cmds / sizeof cmds[0])
 
 /* how different two words are (edits needed), for "did you mean?" */
@@ -271,9 +296,16 @@ static const struct cmd *find_cmd(const char *w) {
 }
 
 /* ---------- typing a line: editing, history, Tab ---------- */
-static void prompt(void) { cputs(C_ORANGE, "C:> ] "); }
+static void put_path(int e);
+static int prompt_len;
+static void prompt(void) {
+    int before = col;
+    setc(C_ORANGE); put_path(-1); puts_(" ] "); setc(text_color);
+    prompt_len = col - before;
+}
+static int complete_name(char *buf, int n, int sp, int max);
 static int starts_with(const char *s, const char *pre, int n) { for (int i = 0; i < n; i++) if (!s[i] || lower(s[i]) != lower(pre[i])) return 0; return 1; }
-static void readline(char *buf) {
+static void readline(char *buf, int max, int tab) {
     int n = 0, pos = 0, browse = hist_n;
     static char draft[LINE_MAX];
     buf[0] = 0;
@@ -306,10 +338,15 @@ static void readline(char *buf) {
             n = pos = m;
             continue;
         }
+        if (c == 9 && tab && pos == n && n > 0) {          /* Tab after a space: finish a file or folder name */
+            buf[n] = 0;
+            int sp = -1; for (int i = 0; i < n; i++) if (buf[i] == ' ') sp = i;
+            if (sp >= 0) { int nn = complete_name(buf, n, sp, max); if (nn >= 0) n = pos = nn; continue; }
+        }
         if (c == 9) {                    /* Tab: finish the command's name */
             buf[n] = 0;
             int has_space = 0; for (int i = 0; i < n; i++) if (buf[i] == ' ') has_space = 1;
-            if (has_space || pos != n || n == 0) continue;
+            if (!tab || has_space || pos != n || n == 0) continue;
             const char *match[2 * NCMDS]; int nm = 0;
             for (int i = 0; i < NCMDS; i++) {
                 if (starts_with(cmds[i].name, buf, n)) match[nm++] = cmds[i].name;
@@ -320,8 +357,8 @@ static void readline(char *buf) {
             for (int k = 1; k < nm; k++) { int j = 0; while (j < common && lower(match[k][j]) == lower(match[0][j])) j++; common = j; }
             if (common > n || nm == 1) {
                 int add = 0;
-                for (int i = n; i < common && n < LINE_MAX - 1; i++) { buf[n++] = match[0][i]; putc_((u8)match[0][i]); add++; }
-                if (nm == 1 && n < LINE_MAX - 1) { buf[n++] = ' '; putc_(' '); }
+                for (int i = n; i < common && n < max - 1; i++) { buf[n++] = match[0][i]; putc_((u8)match[0][i]); add++; }
+                if (nm == 1 && n < max - 1) { buf[n++] = ' '; putc_(' '); }
                 pos = n; buf[n] = 0;
                 if (add || nm == 1) continue;
             }
@@ -331,7 +368,7 @@ static void readline(char *buf) {
             continue;
         }
         if (c < 32 || c > 126) continue;
-        if (n >= LINE_MAX - 1) continue;
+        if (n >= max - 1) continue;
         for (int i = n; i > pos; i--) buf[i] = buf[i - 1];
         buf[pos] = (char)c; n++;
         put_n(buf + pos, n - pos); pos++; cur_left(n - pos);
@@ -400,7 +437,7 @@ static void do_help(char *a) {
         puts_(cmds[i].about); putc_('\n');
     }
     puts_("Keys: Up/Down = old commands, Tab = finish a command, Left/Right/Home/End/Delete = edit.\n");
-    puts_("Coming soon: files (v0.3), programs with run: (v0.4).\n");
+    puts_("Programs: run:write.com (a text editor). Save what a command prints: get-time => time.txt\n");
 }
 static void do_cls(char *a) { (void)a; clear_screen(); }
 static void do_ver(char *a) { (void)a; puts_("DOS/CX-11 version " VERSION "\n"); }
@@ -467,7 +504,7 @@ static void do_drive(char *a) {
     if (!ata_identify()) { puts_("I can't read drive C: here. get-drive works in QEMU.\n"); return; }
     u32 sectors = (ata_id[83] & (1 << 10)) ? (ata_id[100] | ((u32)ata_id[101] << 16)) : (ata_id[60] | ((u32)ata_id[61] << 16));
     u32 total = sectors / 2;                                       /* 512-byte sectors -> KB */
-    u32 used = (512 + ((u32)__data_end - 0x10000) + 1023) / 1024;   /* boot sector + kernel */
+    u32 used = (512 + ((u32)__data_end - 0x10000) + 1023) / 1024 + (fs_ok ? fs_used_kb() : 0);   /* system + your files */
     if (used > total) used = total;
     char model[41]; int m = 0;
     for (int i = 27; i <= 46; i++) { model[m++] = (char)(ata_id[i] >> 8); model[m++] = (char)(ata_id[i] & 0xFF); }
@@ -671,7 +708,358 @@ static void do_secret(void) {
     }
 }
 
-static void run_command(char *line) {
+/* ================= CXFS: the DOS/CX-11 file system on drive C: =================
+   Sector 2048: the label "CXFS". Sectors 2049-2080: 256 entries (files and folders).
+   Each entry has its own 16 KB home for its text, starting at sector 2112. */
+#define FS_LBA      2048
+#define FS_ENTRIES  256
+#define FS_DATA     (FS_LBA + 64)
+#define FS_FILE_SECT 32
+#define FS_FILE_MAX (FS_FILE_SECT * 512)
+#define T_FREE 0
+#define T_FILE 1
+#define T_DIR  2
+struct fsent { char name[32]; u16 parent; u8 type; u8 pad; u32 size; u32 stamp; u8 pad2[20]; };
+static struct fsent ents[FS_ENTRIES];
+static int cwd;
+static u8 sect[512];
+static char filebuf[FS_FILE_MAX + 1];
+
+static int ata_rw(u32 lba, void *buf, int write) {
+    if (!ata_identify()) return 0;
+    if (!ata_wait(0x80, 0)) return 0;
+    outb(0x1F6, (u8)(0xE0 | ((lba >> 24) & 0x0F)));
+    outb(0x1F2, 1); outb(0x1F3, (u8)lba); outb(0x1F4, (u8)(lba >> 8)); outb(0x1F5, (u8)(lba >> 16));
+    outb(0x1F7, write ? 0x30 : 0x20);
+    if (!ata_wait(0x88, 0x08)) return 0;
+    u16 *w = (u16 *)buf;
+    if (write) {
+        for (int i = 0; i < 256; i++) outw(0x1F0, w[i]);
+        outb(0x1F7, 0xE7);                       /* make sure it's really on the disk */
+        ata_wait(0x80, 0);
+    } else
+        for (int i = 0; i < 256; i++) w[i] = inw(0x1F0);
+    return 1;
+}
+static void save_ent(int i) {
+    int s0 = i / 8;
+    ata_rw(FS_LBA + 1 + (u32)s0, &ents[s0 * 8], 1);
+}
+static u32 stamp_now(void) {
+    struct tm_ t; get_time(&t);
+    return ((u32)(t.y - 2000) << 26) | ((u32)t.mo << 22) | ((u32)t.d << 17) | ((u32)t.h << 12) | ((u32)t.mi << 6) | (u32)t.s;
+}
+static void scopy(char *d, const char *s, int max) { int i = 0; for (; s[i] && i < max - 1; i++) d[i] = s[i]; d[i] = 0; }
+
+static int write_file_data(int e, const char *data, u32 len) {
+    if (len > FS_FILE_MAX) len = FS_FILE_MAX;
+    u32 base = FS_DATA + (u32)e * FS_FILE_SECT;
+    for (u32 k = 0; k * 512 < len || k == 0; k++) {
+        memset(sect, 0, 512);
+        for (u32 j = 0; j < 512 && k * 512 + j < len; j++) sect[j] = (u8)data[k * 512 + j];
+        if (!ata_rw(base + k, sect, 1)) return 0;
+        if ((k + 1) * 512 >= len) break;
+    }
+    ents[e].size = len; ents[e].stamp = stamp_now();
+    save_ent(e);
+    return 1;
+}
+static u32 read_file_data(int e, char *out) {
+    u32 len = ents[e].size, base = FS_DATA + (u32)e * FS_FILE_SECT;
+    for (u32 k = 0; k * 512 < len; k++) {
+        ata_rw(base + k, sect, 0);
+        for (u32 j = 0; j < 512 && k * 512 + j < len; j++) out[k * 512 + j] = (char)sect[j];
+    }
+    out[len] = 0;
+    return len;
+}
+static int new_ent(int parent, const char *name, int type) {
+    for (int i = 1; i < FS_ENTRIES; i++) if (ents[i].type == T_FREE) {
+        memset(&ents[i], 0, sizeof ents[i]);
+        scopy(ents[i].name, name, 32);
+        ents[i].parent = (u16)parent; ents[i].type = (u8)type; ents[i].stamp = stamp_now();
+        save_ent(i);
+        return i;
+    }
+    return -1;
+}
+static int find_in(int dir, const char *name) {
+    for (int i = 1; i < FS_ENTRIES; i++)
+        if (ents[i].type != T_FREE && ents[i].parent == dir && seq(ents[i].name, name)) return i;
+    return -1;
+}
+static int good_name(const char *n) {
+    int l = slen(n);
+    if (l < 1 || l > 31) return 0;
+    for (int i = 0; n[i]; i++) if (n[i] == '>' || n[i] == ':' || n[i] == ' ' || n[i] == '=' || n[i] == '<') return 0;
+    return !(seq(n, ".") || seq(n, ".."));
+}
+/* find what a path means: C:>docs>about.txt, docs, .., >docs ... returns the entry or -1 */
+static int resolve(const char *p) {
+    int at = cwd;
+    if ((p[0] == 'c' || p[0] == 'C') && p[1] == ':') { at = 0; p += 2; }
+    if (*p == '>') { at = 0; p++; }
+    char part[32];
+    while (*p) {
+        int k = 0;
+        while (*p && *p != '>') { if (k < 31) part[k++] = *p; p++; }
+        part[k] = 0;
+        if (*p == '>') p++;
+        if (!k || seq(part, ".")) continue;
+        if (seq(part, "..")) { if (at) at = ents[at].parent; continue; }
+        if (ents[at].type != T_DIR) return -1;
+        at = find_in(at, part);
+        if (at < 0) return -1;
+    }
+    return at;
+}
+/* split a path into the folder it goes in and its last name */
+static int resolve_parent(const char *p, char *last) {
+    static char tmp[LINE_MAX];
+    scopy(tmp, p, LINE_MAX);
+    int l = slen(tmp), cut = -1;
+    for (int i = 0; i < l; i++) if (tmp[i] == '>') cut = i;
+    if (cut < 0) { scopy(last, tmp, 32); return cwd; }
+    scopy(last, tmp + cut + 1, 32);
+    tmp[cut + 1] = 0;
+    return resolve(tmp);
+}
+static void put_path(int e) {
+    if (e < 0) e = cwd;
+    int chain[32], n = 0;
+    while (e && n < 32) { chain[n++] = e; e = ents[e].parent; }
+    puts_("C:>");
+    for (int i = n - 1; i >= 0; i--) { puts_(ents[chain[i]].name); if (i) putc_('>'); }
+}
+
+static const char about_txt[] =
+    "What is DOS/CX-11?\n"
+    "It is an OS built by Albrecht Richter in 2026.\n"
+    "Type help to see all commands.\n";
+
+static void fs_format(void) {
+    memset(ents, 0, sizeof ents);
+    scopy(ents[0].name, "C:", 32); ents[0].type = T_DIR; ents[0].parent = 0; ents[0].stamp = stamp_now();
+    memset(sect, 0, 512); memcpy(sect, "CXFS", 4); sect[4] = 1;
+    ata_rw(FS_LBA, sect, 1);
+    for (int s0 = 0; s0 < FS_ENTRIES / 8; s0++) ata_rw(FS_LBA + 1 + (u32)s0, &ents[s0 * 8], 1);
+    int docs = new_ent(0, "docs", T_DIR);
+    int ab = new_ent(docs, "about.txt", T_FILE);
+    write_file_data(ab, about_txt, sizeof about_txt - 1);
+}
+static void fs_init(void) {
+    fs_ok = 0; cwd = 0;
+    if (!ata_identify()) return;
+    if (!ata_rw(FS_LBA, sect, 0)) return;
+    if (sect[0] != 'C' || sect[1] != 'X' || sect[2] != 'F' || sect[3] != 'S') {
+        fs_format();
+    } else {
+        for (int s0 = 0; s0 < FS_ENTRIES / 8; s0++) ata_rw(FS_LBA + 1 + (u32)s0, &ents[s0 * 8], 0);
+    }
+    fs_ok = 1;
+}
+static int need_fs(void) {
+    if (!fs_ok) { puts_("Drive C: isn't ready, so files can't be used here.\n"); return 0; }
+    return 1;
+}
+static u32 fs_used_kb(void) {
+    u32 b = 0;
+    for (int i = 0; i < FS_ENTRIES; i++) if (ents[i].type == T_FILE) b += (ents[i].size + 511) / 512 * 512;
+    return (b + 64 * 512 + 1023) / 1024;
+}
+
+/* ---- file commands ---- */
+static void put_stamp(u32 s) {
+    static const char *mo[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    u32 m = (s >> 22) & 15;
+    putu((s >> 17) & 31, 2, ' '); putc_(' '); puts_(m >= 1 && m <= 12 ? mo[m - 1] : "???"); putc_(' ');
+    putu(2000 + (s >> 26), 4, '0'); puts_("  "); putu((s >> 12) & 31, 2, '0'); putc_(':'); putu((s >> 6) & 63, 2, '0');
+}
+static void do_dir(char *a) {
+    if (!need_fs()) return;
+    int d = *a ? resolve(a) : cwd;
+    if (d < 0 || ents[d].type != T_DIR) { puts_("There's no folder called "); puts_(a); puts_(".\n"); return; }
+    puts_(" Folder: "); setc(C_WHITE); put_path(d); setc(text_color); puts_("\n\n");
+    int nf = 0, nd = 0; u32 total = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 1; i < FS_ENTRIES; i++) {
+            if (ents[i].type == T_FREE || ents[i].parent != d) continue;
+            if (pass == 0 && ents[i].type != T_DIR) continue;
+            if (pass == 1 && ents[i].type != T_FILE) continue;
+            putc_(' '); put_stamp(ents[i].stamp); puts_("  ");
+            if (ents[i].type == T_DIR) { puts_("<DIR>     "); cputs(C_CYAN, ents[i].name); nd++; }
+            else { putu(ents[i].size, 7, ' '); puts_(" B  "); puts_(ents[i].name); nf++; total += ents[i].size; }
+            putc_('\n');
+        }
+    if (!nf && !nd) puts_(" (empty)\n");
+    putc_('\n'); putc_(' '); putu((u32)nd, 1, ' '); puts_(nd == 1 ? " folder, " : " folders, ");
+    putu((u32)nf, 1, ' '); puts_(nf == 1 ? " file, " : " files, "); putu(total, 1, ' '); puts_(" bytes\n");
+}
+static void do_cd(char *a) {
+    if (!need_fs()) return;
+    if (!*a) { put_path(-1); putc_('\n'); return; }
+    int d = resolve(a);
+    if (d < 0) { puts_("There's no folder called "); puts_(a); puts_(".\n"); return; }
+    if (ents[d].type != T_DIR) { puts_(a); puts_(" is a file, not a folder. Try: type "); puts_(a); putc_('\n'); return; }
+    cwd = d;
+}
+static void do_md(char *a) {
+    if (!need_fs()) return;
+    char last[32]; int p = resolve_parent(a, last);
+    if (p < 0) { puts_("That folder doesn't exist.\n"); return; }
+    if (!good_name(last)) { puts_("Give it a name (no spaces or > : = <), like: md games\n"); return; }
+    if (find_in(p, last) >= 0) { puts_(last); puts_(" is already there.\n"); return; }
+    if (new_ent(p, last, T_DIR) < 0) { puts_("Drive C: is full (256 files and folders).\n"); return; }
+    puts_("Made the folder "); puts_(last); puts_(".\n");
+}
+static void do_type(char *a) {
+    if (!need_fs()) return;
+    int e = *a ? resolve(a) : -1;
+    if (e < 0) { puts_("There's no file called "); puts_(a); puts_(".\n"); return; }
+    if (ents[e].type != T_FILE) { puts_(a); puts_(" is a folder. Try: dir "); puts_(a); putc_('\n'); return; }
+    u32 n = read_file_data(e, filebuf);
+    puts_(filebuf);
+    if (n && filebuf[n - 1] != '\n') putc_('\n');
+}
+static void do_del(char *a) {
+    if (!need_fs()) return;
+    int e = *a ? resolve(a) : -1;
+    if (e <= 0) { puts_("There's nothing called "); puts_(a); puts_(" to delete.\n"); return; }
+    if (ents[e].type == T_DIR) {
+        for (int i = 1; i < FS_ENTRIES; i++) if (ents[i].type != T_FREE && ents[i].parent == e) { puts_("That folder isn't empty. Delete what's inside first.\n"); return; }
+        int c = cwd; while (c) { if (c == e) { puts_("You're inside that folder. Go out first: cd ..\n"); return; } c = ents[c].parent; }
+    }
+    puts_("Deleted "); puts_(ents[e].name); puts_(".\n");
+    memset(&ents[e], 0, sizeof ents[e]);
+    save_ent(e);
+}
+static char *second_word(char *a) {
+    while (*a && *a != ' ') a++;
+    if (!*a) return 0;
+    *a++ = 0; while (*a == ' ') a++;
+    return *a ? a : 0;
+}
+static void do_copy(char *a) {
+    if (!need_fs()) return;
+    char *b = second_word(a);
+    if (!b) { puts_("Copy what to where? Like: copy note.txt note2.txt\n"); return; }
+    int s0 = resolve(a);
+    if (s0 < 0 || ents[s0].type != T_FILE) { puts_("There's no file called "); puts_(a); puts_(".\n"); return; }
+    char last[32]; int p;
+    int d = resolve(b);
+    if (d >= 0 && ents[d].type == T_DIR) { p = d; scopy(last, ents[s0].name, 32); }
+    else { p = resolve_parent(b, last); if (p < 0 || !good_name(last)) { puts_("I can't make a file with that name.\n"); return; } }
+    int t = find_in(p, last);
+    if (t >= 0 && ents[t].type == T_DIR) { puts_("There's a folder with that name.\n"); return; }
+    if (t == s0) { puts_("That's the same file.\n"); return; }
+    if (t < 0) t = new_ent(p, last, T_FILE);
+    if (t < 0) { puts_("Drive C: is full (256 files and folders).\n"); return; }
+    u32 n = read_file_data(s0, filebuf);
+    write_file_data(t, filebuf, n);
+    puts_("Copied to "); put_path(t); puts_(".\n");
+}
+static void do_ren(char *a) {
+    if (!need_fs()) return;
+    char *b = second_word(a);
+    if (!b) { puts_("Rename what to what? Like: ren old.txt new.txt\n"); return; }
+    int e = resolve(a);
+    if (e <= 0) { puts_("There's nothing called "); puts_(a); puts_(".\n"); return; }
+    if (!good_name(b)) { puts_("That new name won't work (no spaces or > : = <).\n"); return; }
+    if (find_in(ents[e].parent, b) >= 0) { puts_(b); puts_(" is already there.\n"); return; }
+    scopy(ents[e].name, b, 32); save_ent(e);
+    puts_("Renamed to "); puts_(b); puts_(".\n");
+}
+/* Tab after a space: finish the last word with a file or folder name in this folder */
+static int complete_name(char *buf, int n, int sp, int max) {
+    if (!fs_ok) return -1;
+    const char *w = buf + sp + 1; int wl = n - sp - 1;
+    int match[FS_ENTRIES], nm = 0;
+    for (int i = 1; i < FS_ENTRIES; i++)
+        if (ents[i].type != T_FREE && ents[i].parent == cwd && starts_with(ents[i].name, w, wl)) match[nm++] = i;
+    if (!nm) return -1;
+    int common = slen(ents[match[0]].name);
+    for (int k = 1; k < nm; k++) { int j = 0; while (j < common && lower(ents[match[k]].name[j]) == lower(ents[match[0]].name[j])) j++; common = j; }
+    if (common > wl) {
+        for (int i = wl; i < common && n < max - 1; i++) { buf[n++] = ents[match[0]].name[i]; putc_((u8)ents[match[0]].name[i]); }
+        buf[n] = 0;
+        return n;
+    }
+    if (nm == 1) return n;
+    putc_('\n');
+    for (int k = 0; k < nm; k++) { cputs(ents[match[k]].type == T_DIR ? C_CYAN : C_WHITE, ents[match[k]].name); puts_("  "); }
+    putc_('\n'); prompt(); put_n(buf, n);
+    return n;
+}
+
+/* ================= write.com: the line editor ================= */
+static char wr_text[FS_FILE_MAX + 1];
+static void write_com(char *a) {
+    static char line[LINE_MAX];
+    int len = 0, changed = 0, exit_warned = 0;
+    char fname[LINE_MAX]; fname[0] = 0;
+    wr_text[0] = 0;
+    if (*a && fs_ok) {
+        int e = resolve(a);
+        if (e >= 0 && ents[e].type == T_DIR) { puts_(a); puts_(" is a folder.\n"); return; }
+        scopy(fname, a, LINE_MAX);
+        if (e >= 0) len = (int)read_file_data(e, wr_text);
+    }
+    cputs(C_ORANGE, "write.com"); puts_(" - type lines and they're added to your text.\n");
+    puts_("  :save name   save (or just :save)    :show   show the text\n");
+    puts_("  :undo        remove the last line    :exit   back to DOS/CX-11\n");
+    if (fname[0]) { puts_("Opened "); puts_(fname); puts_(len ? "" : " (new file)"); puts_(".\n"); }
+    for (;;) {
+        cputs(C_CYAN, "write: ");
+        readline(line, 80 - 7, 0);
+        hist_add(line);
+        if (line[0] == ':') {
+            char *arg = line; while (*arg && *arg != ' ') arg++;
+            if (*arg) { *arg++ = 0; while (*arg == ' ') arg++; }
+            if (seq(line, ":exit") || seq(line, ":quit")) {
+                if (changed && !exit_warned) { puts_("Not saved yet! Type :save name, or :exit again to leave without saving.\n"); exit_warned = 1; continue; }
+                return;
+            }
+            exit_warned = 0;
+            if (seq(line, ":show")) {
+                if (!len) { puts_("(nothing yet)\n"); continue; }
+                int ln = 1, start = 1;
+                for (int i = 0; i < len; i++) {
+                    if (start) { setc(C_GRAY); putu((u32)ln++, 3, ' '); puts_("  "); setc(text_color); start = 0; }
+                    putc_((u8)wr_text[i]);
+                    if (wr_text[i] == '\n') start = 1;
+                }
+                if (len && wr_text[len - 1] != '\n') putc_('\n');
+            } else if (seq(line, ":undo")) {
+                if (!len) { puts_("Nothing to undo.\n"); continue; }
+                len--;                                    /* the last line's \n */
+                while (len > 0 && wr_text[len - 1] != '\n') len--;
+                wr_text[len] = 0; changed = 1;
+                puts_("Removed the last line.\n");
+            } else if (seq(line, ":save")) {
+                if (*arg) scopy(fname, arg, LINE_MAX);
+                if (!fname[0]) { puts_("Save it as what? Like: :save note.txt\n"); continue; }
+                if (!need_fs()) continue;
+                char last[32]; int p = resolve_parent(fname, last);
+                if (p < 0 || !good_name(last)) { puts_("I can't save with that name.\n"); continue; }
+                int e = find_in(p, last);
+                if (e >= 0 && ents[e].type == T_DIR) { puts_("There's a folder with that name.\n"); continue; }
+                if (e < 0) e = new_ent(p, last, T_FILE);
+                if (e < 0) { puts_("Drive C: is full.\n"); continue; }
+                write_file_data(e, wr_text, (u32)len);
+                changed = 0;
+                puts_("Saved "); put_path(e); puts_(" ("); putu((u32)len, 1, ' '); puts_(" bytes).\n");
+            } else
+                puts_("write.com knows :save, :show, :undo and :exit.\n");
+            continue;
+        }
+        int l = slen(line);
+        if (len + l + 1 > FS_FILE_MAX) { puts_("The file is full (16 KB is the most in v0.3).\n"); continue; }
+        memcpy(wr_text + len, line, (unsigned)l); len += l; wr_text[len++] = '\n'; wr_text[len] = 0;
+        changed = 1; exit_warned = 0;
+    }
+}
+
+static void run_one(char *line) {
     while (*line == ' ') line++;
     if (!*line) return;
     char *arg = line;
@@ -683,10 +1071,32 @@ static void run_command(char *line) {
     const struct cmd *c = find_cmd(cmd);
     if (c) { c->fn(arg); return; }
     if (seq(cmd, "get-hacker-secret")) { do_secret(); return; }
-    if (seq(cmd, "dir") || seq(cmd, "cd") || seq(cmd, "get-item") || seq(cmd, "set-loc") || seq(cmd, "copy") ||
-        seq(cmd, "del") || seq(cmd, "type") || seq(cmd, "md") || seq(cmd, "get-content")) { puts_("Files are coming in v0.3.\n"); return; }
-    if (lower(cmd[0]) == 'r' && lower(cmd[1]) == 'u' && lower(cmd[2]) == 'n' && cmd[3] == ':') { puts_("Programs (.com) are coming in v0.4.\n"); return; }
+    if (lower(cmd[0]) == 'r' && lower(cmd[1]) == 'u' && lower(cmd[2]) == 'n' && cmd[3] == ':') {
+        if (seq(cmd + 4, "write.com") || seq(cmd + 4, "write")) { write_com(arg); return; }
+        puts_("There's no program called "); puts_(cmd + 4); puts_(". In v0.3 there is: write.com\n");
+        return;
+    }
     unknown(cmd);
+}
+/* a whole line: the command, and "=> file" to save what it prints */
+static void run_command(char *line) {
+    char *to = 0;
+    for (char *p = line; p[0]; p++) if (p[0] == '=' && p[1] == '>') { *p = 0; to = p + 2; while (*to == ' ') to++; break; }
+    if (!to) { run_one(line); return; }
+    char *e = to + slen(to); while (e > to && e[-1] == ' ') *--e = 0;
+    if (!*to) { puts_("Save it into which file? Like: get-time => time.txt\n"); return; }
+    if (!need_fs()) return;
+    char last[32]; int p = resolve_parent(to, last);
+    if (p < 0 || !good_name(last)) { puts_("I can't save into that name.\n"); return; }
+    int f = find_in(p, last);
+    if (f >= 0 && ents[f].type == T_DIR) { puts_("There's a folder with that name.\n"); return; }
+    cap_on = 1; cap_n = 0;
+    run_one(line);
+    cap_on = 0; cur_color = -1; setc(text_color);
+    if (f < 0) f = new_ent(p, last, T_FILE);
+    if (f < 0) { puts_("Drive C: is full.\n"); return; }
+    write_file_data(f, cap_buf, (u32)cap_n);
+    puts_("Saved to "); put_path(f); puts_(" ("); putu((u32)cap_n, 1, ' '); puts_(" bytes).\n");
 }
 
 void kmain(void) {
@@ -697,10 +1107,11 @@ void kmain(void) {
     struct tm_ t; get_time(&t);
     rnd_state = (u32)(t.s * 3600 + t.mi * 60 + t.h) | 1;
     banner();
+    fs_init();
     static char line[LINE_MAX];
     for (;;) {
         prompt();
-        readline(line);
+        readline(line, 80 - prompt_len, 1);
         hist_add(line);
         run_command(line);
     }
